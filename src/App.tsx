@@ -29,17 +29,43 @@ import {
 import { onSnapshot, collection, query, where, doc, getDoc } from "firebase/firestore";
 import { auth, db } from "./firebase";
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
-import { getGeminiResponse, searchProducts, Product, analyzeProductImage } from "./services/geminiService";
-import { seedMockData, addToCart, ForecastData } from "./services/storeService";
+import { 
+  getGeminiResponse, 
+  searchProducts, 
+  Product, 
+  analyzeProductImage,
+  generateProductDescription 
+} from "./services/geminiService";
+import { 
+  seedMockData, 
+  addToCart, 
+  ForecastData,
+  checkout,
+  createFlashSale,
+  Promotion
+} from "./services/storeService";
 
 // --- Components ---
 
-const Navbar = ({ onDashboardToggle, showDashboard, cartCount, onCartOpen }: { onDashboardToggle: () => void, showDashboard: boolean, cartCount: number, onCartOpen: () => void }) => {
+const PromotionBanner = ({ promotion }: { promotion: Promotion | null }) => {
+  if (!promotion || !promotion.isActive) return null;
+  return (
+    <motion.div 
+      initial={{ height: 0 }}
+      animate={{ height: "auto" }}
+      className="bg-primary text-white py-2 px-8 text-center text-[10px] font-black tracking-[0.3em] uppercase relative z-[60]"
+    >
+      ⚡ FLASH SALE: {promotion.title} — {promotion.discountPercent}% OFF WITH CODE "GENIUS" ⚡
+    </motion.div>
+  );
+};
+
+const Navbar = ({ onDashboardToggle, showDashboard, cartCount, onCartOpen, promotion }: { onDashboardToggle: () => void, showDashboard: boolean, cartCount: number, onCartOpen: () => void, promotion: Promotion | null }) => {
   return (
     <motion.header 
       initial={{ y: -100 }}
       animate={{ y: 0 }}
-      className="bg-background/80 backdrop-blur-xl fixed top-0 w-full z-50 border-b border-outline-variant/10"
+      className={`bg-background/80 backdrop-blur-xl fixed w-full z-50 border-b border-outline-variant/10 ${promotion ? 'top-8' : 'top-0'}`}
     >
       <nav className="flex justify-between items-center px-8 py-6 max-w-[1920px] mx-auto font-headline tracking-tight">
         <div className="flex items-center gap-12">
@@ -66,6 +92,20 @@ const Navbar = ({ onDashboardToggle, showDashboard, cartCount, onCartOpen }: { o
 };
 
 const CartDrawer = ({ isOpen, onClose, cartCount }: { isOpen: boolean, onClose: () => void, cartCount: number }) => {
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
+
+  const handleCheckout = async () => {
+    setIsCheckingOut(true);
+    try {
+      await checkout();
+      onClose();
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsCheckingOut(false);
+    }
+  };
+
   return (
     <AnimatePresence mode="wait">
       {isOpen && (
@@ -110,9 +150,11 @@ const CartDrawer = ({ isOpen, onClose, cartCount }: { isOpen: boolean, onClose: 
                     
                     <div className="py-6 border-b border-outline-variant/30 flex justify-between items-center">
                        <div className="flex gap-4 items-center">
-                          <div className="w-16 h-16 bg-surface-container rounded-xl"></div>
+                          <div className="w-16 h-16 bg-surface-container rounded-xl overflow-hidden">
+                             <img src="https://picsum.photos/seed/shoe1/100/100" className="w-full h-full object-cover" />
+                          </div>
                           <div>
-                             <p className="font-headline font-bold">Aether Runner v1</p>
+                             <p className="font-headline font-bold">Items in Bag</p>
                              <p className="text-xs text-on-surface-variant">Sustainable Eucalyptus • Qty: {cartCount}</p>
                           </div>
                        </div>
@@ -127,8 +169,12 @@ const CartDrawer = ({ isOpen, onClose, cartCount }: { isOpen: boolean, onClose: 
                  <span className="font-label uppercase tracking-widest text-xs opacity-60 font-bold">Estimated Total</span>
                  <span className="font-headline text-3xl font-black">₹{(4499 * cartCount).toLocaleString('en-IN')}</span>
               </div>
-              <button disabled={cartCount === 0} className="w-full bg-primary text-white py-6 rounded-full font-headline font-bold text-sm uppercase tracking-widest hover:opacity-90 disabled:opacity-30 transition-all flex items-center justify-center gap-3">
-                 Secure Checkout <ArrowUpRight size={18} />
+              <button 
+                onClick={handleCheckout}
+                disabled={cartCount === 0 || isCheckingOut}
+                className="w-full bg-primary text-white py-6 rounded-full font-headline font-bold text-sm uppercase tracking-widest hover:opacity-90 disabled:opacity-30 transition-all flex items-center justify-center gap-3"
+              >
+                 {isCheckingOut ? "Processing..." : "Secure Checkout"} <ArrowUpRight size={18} />
               </button>
             </div>
           </motion.div>
@@ -150,9 +196,12 @@ const AuthBtn = () => {
   return (
     <button onClick={user ? () => auth.signOut() : login} className="cursor-pointer transition-opacity duration-300 hover:opacity-70 text-primary flex items-center gap-2">
       {user ? (
-        <img src={user.photoURL || ""} alt={user.displayName || ""} className="w-8 h-8 rounded-full border border-outline-variant" />
+        <div className="flex items-center gap-3">
+           <span className="hidden lg:block text-[10px] font-black tracking-widest uppercase opacity-40">Hi, {user.displayName?.split(' ')[0]}</span>
+           <img src={user.photoURL || ""} alt={user.displayName || ""} className="w-10 h-10 rounded-full border-2 border-primary/10 p-0.5" />
+        </div>
       ) : (
-        <User className="w-6 h-6" />
+        <div className="bg-primary/5 p-3 rounded-full"><User className="w-5 h-5" /></div>
       )}
     </button>
   );
@@ -270,42 +319,77 @@ const HeroChat = ({ onSearch }: { onSearch: (results: Product[]) => void }) => {
 const ProductCard: React.FC<{ product: Product }> = ({ product }) => {
   const isLowStock = product.stock > 0 && product.stock < 15;
   const isOut = product.stock <= 0;
+  const [aiDescription, setAiDescription] = useState<string | null>(null);
+  const [loadingAi, setLoadingAi] = useState(false);
+
+  const handleAiHover = async () => {
+    if (aiDescription || loadingAi) return;
+    setLoadingAi(true);
+    try {
+      const desc = await generateProductDescription(product.name);
+      setAiDescription(desc || null);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingAi(false);
+    }
+  };
 
   return (
     <motion.div 
       layout
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={{ opacity: 0, scale: 0.9 }}
+      animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.9 }}
-      className="group relative bg-surface-container-lowest editorial-shadow overflow-hidden flex flex-col"
+      className="group relative bg-white editorial-shadow overflow-hidden flex flex-col rounded-[2rem] border border-outline-variant/5"
     >
-      <div className="aspect-[4/5] overflow-hidden bg-surface-container-low relative">
-        <img src={product.imageUrl} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" alt={product.name} />
+      <div className="aspect-[4/5] overflow-hidden bg-surface-container-low relative cursor-pointer" onMouseEnter={handleAiHover}>
+        <img src={product.imageUrl} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" alt={product.name} />
         <div className="absolute top-4 right-4">
            {isOut ? (
-             <span className="bg-error text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest">Out of Stock</span>
+             <span className="bg-error text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest shadow-lg">Sold Out</span>
            ) : isLowStock ? (
-             <span className="bg-amber-500 text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest">Low Stock ({product.stock})</span>
+             <span className="bg-amber-500 text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest shadow-lg">Only {product.stock} Left</span>
            ) : (
-             <span className="bg-emerald-500 text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest">In Stock</span>
+             <span className="bg-primary text-white px-3 py-1 rounded-full text-[10px] uppercase font-bold tracking-widest shadow-lg italic font-serif">Eco-Choice</span>
            )}
         </div>
+        
+        <AnimatePresence>
+           {aiDescription && (
+             <motion.div 
+               initial={{ opacity: 0, y: 20 }}
+               animate={{ opacity: 1, y: 0 }}
+               exit={{ opacity: 0, y: 10 }}
+               className="absolute inset-0 bg-primary/90 p-8 flex flex-col justify-center text-white backdrop-blur-md"
+             >
+                <div className="flex items-center gap-2 mb-4">
+                   <Bot size={16} className="text-emerald-400" />
+                   <span className="text-[10px] font-black tracking-[0.3em] uppercase opacity-70">AI Insight</span>
+                </div>
+                <p className="text-sm italic leading-relaxed font-label">{aiDescription}</p>
+                <div className="mt-8 flex items-center gap-2 text-[10px] font-bold text-emerald-400">
+                   <Leaf size={12} /> {product.carbonFootprint}kg CO2e Offset
+                </div>
+             </motion.div>
+           )}
+        </AnimatePresence>
       </div>
-      <div className="p-6 flex-1 flex flex-col gap-4">
+      <div className="p-8 flex-1 flex flex-col gap-6">
         <div>
-           <div className="flex justify-between items-start">
-             <h3 className="font-headline text-xl font-bold tracking-tight">{product.name}</h3>
-             <span className="font-label font-bold text-primary">₹{product.price.toLocaleString('en-IN')}</span>
+           <div className="flex justify-between items-start mb-2">
+             <h3 className="font-headline text-2xl font-black tracking-tighter">{product.name}</h3>
+             <span className="font-label font-black text-primary text-xl">₹{product.price.toLocaleString('en-IN')}</span>
            </div>
-           <p className="text-on-surface-variant text-sm mt-1 line-clamp-2">{product.description}</p>
+           <p className="text-on-surface-variant text-sm font-medium leading-relaxed">{product.description}</p>
         </div>
-        <div className="mt-auto flex gap-2">
+        <div className="mt-auto">
            <button 
              onClick={() => addToCart(product)}
              disabled={isOut}
-             className="flex-1 bg-primary text-white py-3 rounded-md font-headline font-bold text-xs uppercase tracking-widest hover:opacity-90 transition-opacity disabled:opacity-50"
+             className="w-full bg-primary text-white py-4 rounded-full font-headline font-bold text-xs uppercase tracking-[0.2em] hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-30 disabled:scale-100 flex items-center justify-center gap-2"
            >
-             {isOut ? "Notify Me" : "Add to Bag"}
+             {isOut ? "Notify Hub" : "Add to Bag"} {!isOut && <ShoppingBag size={14} />}
            </button>
         </div>
       </div>
@@ -315,28 +399,37 @@ const ProductCard: React.FC<{ product: Product }> = ({ product }) => {
 
 const Dashboard = ({ forecasts }: { forecasts: ForecastData[] }) => {
   return (
-    <section className="py-20 px-8 bg-surface-container-low">
-      <div className="max-w-7xl mx-auto space-y-12">
-        <div className="flex justify-between items-end">
-          <div className="space-y-2">
-            <span className="font-label text-xs font-bold tracking-[0.2em] text-primary uppercase">Analytics</span>
-            <h2 className="font-headline text-5xl font-black tracking-tighter">Retail Operations</h2>
+    <section className="py-32 px-8 bg-surface-container-lowest min-h-screen">
+      <div className="max-w-7xl mx-auto space-y-16">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-12">
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+               <Bot className="text-emerald-500" />
+               <span className="font-label text-[10px] font-black tracking-[0.4em] text-primary uppercase opacity-40">Intelligence Center</span>
+            </div>
+            <h2 className="font-headline text-6xl md:text-8xl font-black tracking-tighter leading-none">RETAILER <br/>OPERATIONS</h2>
           </div>
-          <div className="flex gap-4">
-             <div className="bg-white p-4 rounded-xl editorial-shadow flex items-center gap-4">
-                <div className="p-3 bg-error-container text-error rounded-full"><TrendingDown /></div>
-                <div>
-                   <span className="text-xs text-on-surface-variant block">Avg. Risk Score</span>
-                   <span className="font-headline font-bold text-xl">42.5%</span>
-                </div>
+          <div className="grid grid-cols-2 gap-4 w-full md:w-auto">
+             <div className="bg-white p-6 rounded-3xl editorial-shadow border border-outline-variant/10">
+                <span className="text-[10px] uppercase font-bold opacity-40 mb-2 block">Stock Risk</span>
+                <p className="text-3xl font-black text-error">High</p>
+             </div>
+             <div className="bg-white p-6 rounded-3xl editorial-shadow border border-outline-variant/10">
+                <span className="text-[10px] uppercase font-bold opacity-40 mb-2 block">Sales Velocity</span>
+                <p className="text-3xl font-black">+12.4%</p>
              </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-           <div className="bg-white p-8 rounded-3xl editorial-shadow space-y-6">
-              <h3 className="font-headline text-xl font-bold">Sales Predictions (7-Day Forecast)</h3>
-              <div className="h-[300px]">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+           <div className="lg:col-span-2 bg-white p-10 rounded-[3rem] editorial-shadow space-y-10 border border-outline-variant/5">
+              <div className="flex justify-between items-center">
+                 <h3 className="font-headline text-2xl font-black tracking-tighter">BigQuery ML: Sales Predictions</h3>
+                 <div className="flex items-center gap-2 text-[10px] font-bold text-emerald-600">
+                    <TrendingDown size={14} className="rotate-180" /> Projected Uptick
+                 </div>
+              </div>
+              <div className="h-[400px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={forecasts[0]?.actualData || []}>
                     <defs>
@@ -345,36 +438,47 @@ const Dashboard = ({ forecasts }: { forecasts: ForecastData[] }) => {
                         <stop offset="95%" stopColor="#0a0a0a" stopOpacity={0}/>
                       </linearGradient>
                     </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#eee" />
-                    <XAxis dataKey="date" />
-                    <YAxis />
-                    <Tooltip />
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" />
+                    <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 700 }} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 700 }} />
+                    <Tooltip contentStyle={{ borderRadius: '20px', border: 'none', boxShadow: '0 10px 40px rgba(0,0,0,0.1)' }} />
                     <Area type="monotone" dataKey="sales" stroke="#0a0a0a" fillOpacity={1} fill="url(#colorSales)" />
-                    <Line type="monotone" dataKey="sales" stroke="#0a0a0a" strokeWidth={2} dot={{ r: 4 }} />
+                    <Line type="monotone" dataKey="sales" stroke="#0a0a0a" strokeWidth={4} dot={{ r: 4, strokeWidth: 2, fill: '#fff' }} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
            </div>
            
-           <div className="bg-white p-8 rounded-3xl editorial-shadow space-y-6">
-              <h3 className="font-headline text-xl font-bold">Stockout Risk Alerts</h3>
-              <div className="space-y-4">
-                {forecasts.filter(f => f.riskScore > 50).map((f, i) => (
+           <div className="bg-primary text-white p-10 rounded-[3rem] editorial-shadow space-y-10">
+              <div className="space-y-2">
+                 <h3 className="font-headline text-2xl font-black tracking-tighter">Inventory Risk Alerts</h3>
+                 <p className="text-white/60 text-sm font-medium">Real-time stockout predictions from Gemini Hub.</p>
+              </div>
+              <div className="space-y-6">
+                {forecasts.filter(f => f.riskScore > 40).sort((a,b) => b.riskScore - a.riskScore).map((f, i) => (
                    <motion.div 
                      key={i}
-                     initial={{ x: -20, opacity: 0 }}
+                     initial={{ x: 20, opacity: 0 }}
                      animate={{ x: 0, opacity: 1 }}
                      transition={{ delay: i * 0.1 }}
-                     className="flex items-center gap-4 p-4 bg-error-container/20 rounded-xl border border-error/10"
+                     className="flex items-center gap-5 p-6 bg-white/5 rounded-3xl border border-white/10"
                    >
-                     <AlertCircle className="text-error" />
+                     <div className="bg-error/20 p-3 rounded-full text-error"><AlertCircle size={20} /></div>
                      <div className="flex-1">
-                        <span className="font-bold text-sm block">{f.productName}</span>
-                        <span className="text-xs text-on-surface-variant">Predicted stockout in <span className="text-error font-bold">3 days</span></span>
+                        <span className="font-headline font-bold text-lg block leading-none mb-1">{f.productName}</span>
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-white/40">Critical in 2 days</span>
                      </div>
-                     <span className="text-error font-black text-xl">{f.riskScore}%</span>
+                     <span className="font-headline font-black text-2xl text-error">{f.riskScore}%</span>
                    </motion.div>
                 ))}
+                {forecasts.filter(f => f.riskScore > 40).length === 0 && (
+                   <p className="text-white/40 italic font-medium py-10 text-center">No high-risk segments detected.</p>
+                )}
+              </div>
+              <div className="pt-6 border-t border-white/10">
+                 <button className="w-full bg-white text-primary py-5 rounded-full font-headline font-bold text-xs uppercase tracking-widest hover:bg-white/90 transition-all">
+                    Generate Logistics Plan
+                 </button>
               </div>
            </div>
         </div>
@@ -386,6 +490,7 @@ const Dashboard = ({ forecasts }: { forecasts: ForecastData[] }) => {
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [forecasts, setForecasts] = useState<ForecastData[]>([]);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [showDashboard, setShowDashboard] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [cartCount, setCartCount] = useState(0);
@@ -404,6 +509,11 @@ export default function App() {
       setForecasts(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ForecastData)));
     });
 
+    // Listen for promotions
+    const unsubPromos = onSnapshot(collection(db, "promotions"), (snap) => {
+      setPromotions(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Promotion)));
+    });
+
     // Listen for auth/cart
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       setIsAuthReady(true);
@@ -411,6 +521,8 @@ export default function App() {
         onSnapshot(doc(db, "carts", user.uid), (doc) => {
           if (doc.exists()) {
             setCartCount(doc.data().items.reduce((acc: number, item: any) => acc + item.quantity, 0));
+          } else {
+            setCartCount(0);
           }
         }, (error) => console.error(error));
       } else {
@@ -421,17 +533,22 @@ export default function App() {
     return () => {
       unsubProducts();
       unsubForecasts();
+      unsubPromos();
       unsubAuth();
     };
   }, []);
 
+  const activePromo = promotions.find(p => p.isActive) || null;
+
   return (
     <div className="bg-background text-on-background font-body selection:bg-tertiary-container selection:text-white min-h-screen">
+      <PromotionBanner promotion={activePromo} />
       <Navbar 
         onDashboardToggle={() => setShowDashboard(!showDashboard)} 
         showDashboard={showDashboard}
         cartCount={cartCount}
         onCartOpen={() => setIsCartOpen(true)}
+        promotion={activePromo}
       />
       
       <CartDrawer 
@@ -440,27 +557,28 @@ export default function App() {
         cartCount={cartCount}
       />
       
-      <main className="transition-all duration-500">
+      <main className={`transition-all duration-500 ${activePromo ? 'pt-8' : 'pt-0'}`}>
         {!showDashboard ? (
           <>
             <HeroChat onSearch={(results) => setProducts(results)} />
             
-            <section className="py-20 px-8 bg-surface">
-              <div className="max-w-7xl mx-auto space-y-12">
-                <div className="flex justify-between items-end">
-                  <div className="space-y-2">
-                    <span className="font-label text-xs font-bold tracking-[0.2em] text-on-surface-variant uppercase">Today's Recs</span>
-                    <h2 className="font-headline text-5xl font-black tracking-tighter">AI Curated Picks</h2>
+            <section className="py-24 px-8 bg-surface">
+              <div className="max-w-7xl mx-auto space-y-16">
+                <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6">
+                  <div className="space-y-3">
+                    <span className="font-label text-xs font-bold tracking-[0.3em] text-primary/40 uppercase">Gemini Curation</span>
+                    <h2 className="font-headline text-5xl md:text-7xl font-black tracking-tighter leading-none">THE SUMMER <br/>COLLECTION</h2>
                   </div>
                   <button onClick={() => {
-                        const productsRef = collection(db, "products");
-                        onSnapshot(productsRef, (snap) => {
+                        onSnapshot(collection(db, "products"), (snap) => {
                             setProducts(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Product)));
                         });
-                  }} className="text-primary font-bold border-b-2 border-primary pb-1">Reset Filters</button>
+                  }} className="group flex items-center gap-2 text-primary font-black text-xs uppercase tracking-widest border-b-2 border-primary/20 hover:border-primary pb-2 transition-all">
+                    View All Styles <ArrowUpRight size={14} className="group-hover:translate-x-1 group-hover:-translate-y-1 transition-transform" />
+                  </button>
                 </div>
                 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
                   <AnimatePresence mode="popLayout">
                     {products.map((p, idx) => (
                       <ProductCard key={p.id || idx} product={p} />
@@ -468,6 +586,49 @@ export default function App() {
                   </AnimatePresence>
                 </div>
               </div>
+            </section>
+
+            {/* Mission Section with Flash Sale Trigger */}
+            <section id="mission" className="py-32 px-8 bg-white overflow-hidden">
+               <div className="max-w-7xl mx-auto flex flex-col lg:flex-row items-center gap-20">
+                  <div className="w-full lg:w-1/2 space-y-12">
+                     <div className="space-y-4">
+                        <Leaf className="text-emerald-600 w-12 h-12" />
+                        <h2 className="font-headline text-5xl md:text-7xl font-black tracking-tighter leading-[0.9]">OUR CARBON <br/>NEUTRAL <br/>PROMISE.</h2>
+                     </div>
+                     <p className="text-xl text-on-surface-variant leading-relaxed max-w-lg">
+                        We don't just sell shoes; we craft ecosystems. From eucalyptus fibers in Chennai to sugarcane soles, every step is a vote for the planet. 
+                     </p>
+                     <div className="flex flex-wrap gap-8">
+                        <div className="space-y-1">
+                           <span className="font-headline text-4xl font-black">0%</span>
+                           <p className="font-label text-[10px] uppercase font-bold tracking-widest opacity-40">Plastic Packaging</p>
+                        </div>
+                        <div className="space-y-1">
+                           <span className="font-headline text-4xl font-black">100%</span>
+                           <p className="font-label text-[10px] uppercase font-bold tracking-widest opacity-40">Renewable Energy</p>
+                        </div>
+                     </div>
+                     <button 
+                        onClick={() => createFlashSale()}
+                        className="bg-emerald-600 text-white px-10 py-5 rounded-full font-headline font-bold text-xs uppercase tracking-[0.2em] shadow-xl shadow-emerald-200 hover:scale-105 active:scale-95 transition-all"
+                     >
+                        Launch Flash Sale Drop
+                     </button>
+                  </div>
+                  <div className="w-full lg:w-1/2 relative">
+                     <div className="aspect-square bg-surface-container-low rounded-[4rem] rotate-3 overflow-hidden editorial-shadow">
+                        <img src="https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&q=80&w=1000" className="w-full h-full object-cover -rotate-3 scale-110" />
+                     </div>
+                     <div className="absolute -bottom-10 -left-10 bg-white p-8 rounded-3xl editorial-shadow max-w-xs space-y-4">
+                        <div className="flex items-center gap-3">
+                           <div className="w-3 h-3 bg-emerald-500 rounded-full animate-pulse"></div>
+                           <span className="text-[10px] font-black tracking-widest uppercase opacity-40">Live Monitoring</span>
+                        </div>
+                        <p className="font-headline text-lg font-bold">Chennai Hub: Carbon Neutral for 42 consecutive days.</p>
+                     </div>
+                  </div>
+               </div>
             </section>
 
             {/* Editorial Tile Overlay for Risk */}

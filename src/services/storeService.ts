@@ -8,7 +8,10 @@ import {
   where,
   onSnapshot,
   setDoc,
-  serverTimestamp
+  getDoc,
+  serverTimestamp,
+  increment,
+  writeBatch
 } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import { Product } from "./geminiService";
@@ -20,6 +23,14 @@ export interface ForecastData {
   riskScore: number;
   actualData: { date: string, sales: number }[];
   forecastData: { date: string, sales: number }[];
+}
+
+export interface Promotion {
+  id?: string;
+  title: string;
+  discountPercent: number;
+  isActive: boolean;
+  endsAt: any;
 }
 
 export const seedMockData = async () => {
@@ -66,6 +77,26 @@ export const seedMockData = async () => {
       imageUrl: "https://picsum.photos/seed/shoe4/800/800",
       tags: ["canvas", "everyday", "recycled"],
       carbonFootprint: 4.5
+    },
+    {
+      name: "Urban Trail Mid",
+      description: "All-terrain shoe with recycled rubber grip for urban explorers.",
+      price: 7499,
+      stock: 25,
+      category: "Men",
+      imageUrl: "https://picsum.photos/seed/shoe5/800/800",
+      tags: ["trail", "rugged", "urban"],
+      carbonFootprint: 12.2
+    },
+    {
+      name: "Zen Flat",
+      description: "Minimalist flat made from FSC certified forest trees.",
+      price: 3899,
+      stock: 18,
+      category: "Women",
+      imageUrl: "https://picsum.photos/seed/shoe6/800/800",
+      tags: ["flat", "minimalist", "office"],
+      carbonFootprint: 5.1
     }
   ];
 
@@ -76,27 +107,25 @@ export const seedMockData = async () => {
     await setDoc(doc(db, "forecasts", docRef.id), {
       productId: docRef.id,
       productName: p.name,
-      riskScore: p.stock < 15 ? 85 : 12,
-      actualData: [
-        { date: "Mon", sales: 12 },
-        { date: "Tue", sales: 15 },
-        { date: "Wed", sales: 10 },
-        { date: "Thu", sales: 18 },
-        { date: "Fri", sales: 22 },
-        { date: "Sat", sales: 30 },
-        { date: "Sun", sales: 28 }
-      ],
-      forecastData: [
-        { date: "Mon", sales: 25 },
-        { date: "Tue", sales: 28 },
-        { date: "Wed", sales: 32 },
-        { date: "Thu", sales: 35 },
-        { date: "Fri", sales: 40 },
-        { date: "Sat", sales: 45 },
-        { date: "Sun", sales: 50 }
-      ]
+      riskScore: p.stock < 15 ? 85 : Math.floor(Math.random() * 40),
+      actualData: Array.from({ length: 7 }, (_, i) => ({
+        date: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i],
+        sales: Math.floor(Math.random() * 30) + 10
+      })),
+      forecastData: Array.from({ length: 7 }, (_, i) => ({
+        date: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i],
+        sales: Math.floor(Math.random() * 50) + 20
+      }))
     });
   }
+
+  // Seed a mock promotion
+  await setDoc(doc(db, "promotions", "flash-sale-1"), {
+    title: "Chennai Summer Flash Sale",
+    discountPercent: 15,
+    isActive: true,
+    endsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000)
+  });
 };
 
 export const addToCart = async (product: Product) => {
@@ -104,27 +133,59 @@ export const addToCart = async (product: Product) => {
   if (!user) return;
 
   const cartRef = doc(db, "carts", user.uid);
-  const cartSnap = await getDocs(query(collection(db, "carts"), where("uid", "==", user.uid)));
+  const cartSnap = await getDoc(cartRef);
   
-  if (cartSnap.empty) {
+  if (!cartSnap.exists()) {
     await setDoc(cartRef, {
       uid: user.uid,
       items: [{ productId: product.id, quantity: 1, ...product }],
       updatedAt: serverTimestamp()
     });
   } else {
-    const cartData = cartSnap.docs[0].data();
-    const existingItem = cartData.items.find((item: any) => item.productId === product.id);
+    const items = cartSnap.data().items || [];
+    const existingItem = items.find((item: any) => item.productId === product.id);
     
     if (existingItem) {
       existingItem.quantity += 1;
     } else {
-      cartData.items.push({ productId: product.id, quantity: 1, ...product });
+      items.push({ productId: product.id, quantity: 1, ...product });
     }
     
     await updateDoc(cartRef, {
-      items: cartData.items,
+      items: items,
       updatedAt: serverTimestamp()
     });
   }
+};
+
+export const checkout = async () => {
+  const user = auth.currentUser;
+  if (!user) return;
+
+  const cartRef = doc(db, "carts", user.uid);
+  const cartSnap = await getDoc(cartRef);
+  if (!cartSnap.exists()) return;
+
+  const items = cartSnap.data().items || [];
+  const batch = writeBatch(db);
+
+  for (const item of items) {
+    const productRef = doc(db, "products", item.productId);
+    batch.update(productRef, {
+      stock: increment(-item.quantity)
+    });
+  }
+
+  // Clear cart
+  batch.delete(cartRef);
+  await batch.commit();
+};
+
+export const createFlashSale = async () => {
+  await setDoc(doc(db, "promotions", "flash-sale-live"), {
+    title: "Limited Edition Drop",
+    discountPercent: 20,
+    isActive: true,
+    endsAt: new Date(Date.now() + 1 * 24 * 60 * 60 * 1000)
+  });
 };
