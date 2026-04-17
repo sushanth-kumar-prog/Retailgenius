@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Retail products with sustainability and stock info.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name of the product." },
+        "description": { "type": "string", "description": "SEO-friendly description." },
+        "category": { "type": "string", "enum": ["Men", "Women", "Accessories"] },
+        "price": { "type": "number", "description": "Price in INR." },
+        "stock": { "type": "integer", "description": "Current inventory count." },
+        "imageUrl": { "type": "string", "format": "uri" },
+        "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags for AI discovery (e.g., 'breathable', 'chennai')." },
+        "carbonFootprint": { "type": "number", "description": "CO2e footprint in KG." }
+      },
+      "required": ["name", "price", "stock", "category"]
+    },
+    "Cart": {
+      "title": "Cart",
+      "description": "User shopping cart.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner's user ID." },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "productId": { "type": "string" },
+              "quantity": { "type": "integer" }
+            }
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "items"]
+    },
+    "Forecast": {
+      "title": "Forecast",
+      "description": "Inventory risk and sales forecasts.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "riskScore": { "type": "number", "description": "Percentage risk of stockout." },
+        "forecastedStockoutDate": { "type": "string", "format": "date" },
+        "actualData": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": { "type": "string" },
+              "sales": { "type": "number" }
+            }
+          }
+        },
+        "forecastData": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": { "type": "string" },
+              "sales": { "type": "number" }
+            }
+          }
+        }
+      },
+      "required": ["productId", "riskScore"]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "Scheduled flash sales.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "discount": { "type": "number" },
+        "startDate": { "type": "string", "format": "date-time" },
+        "endDate": { "type": "string", "format": "date-time" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["title", "discount", "startDate", "endDate"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Collection of all products."
+    },
+    "/carts/{cartId}": {
+      "schema": "Cart",
+      "description": "Active shopping carts by user ID."
+    },
+    "/forecasts/{forecastId}": {
+      "schema": "Forecast",
+      "description": "Analytics and forecasting data."
+    },
+    "/promotions/{promoId}": {
+      "schema": "Promotion",
+      "description": "Scheduled promotional events."
+    }
+  }
+}

@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: products
+    // Fields:
+    //   - name: string (required)
+    //   - price: number (required)
+    //   - stock: number (required)
+    //   - carbonFootprint: number
+    //   - category: string
+    //   - imageUrl: string
+    //
+    // Collection: carts
+    // Document ID: userId (usually)
+    // Fields:
+    //   - uid: string (required)
+    //   - items: list of maps {productId: string, quantity: number}
+    //   - updatedAt: timestamp
+    //
+    // Collection: forecasts
+    // Fields:
+    //   - productId: string
+    //   - riskScore: number
+    //   - forecastData: list of maps {date: string, sales: number}
+    //
+    // Collection: promotions
+    // Fields:
+    //   - title: string
+    //   - discount: number
+    //   - isActive: bool
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "sushanthkumarr222@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidProduct(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.price is number && data.price >= 0 &&
+             data.stock is number && data.stock >= 0;
+    }
+
+    function isValidCart(data) {
+      return data.uid == request.auth.uid &&
+             data.items is list &&
+             data.items.size() <= 50;
+    }
+
+    // Rules
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if isOwner(userId) && (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) || isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if true; // Publicly readable products
+      allow create, update: if isAdmin() && isValidProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /carts/{cartId} {
+      allow read, write: if isOwner(cartId) || isOwner(resource.data.uid);
+      allow create: if isAuthenticated() && isValidCart(request.resource.data);
+    }
+
+    match /forecasts/{forecastId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /promotions/{promoId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
